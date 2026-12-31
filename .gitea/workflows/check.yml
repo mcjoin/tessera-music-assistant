@@ -1,0 +1,14 @@
+# Every push to main and every pull request: the plugin passes Tessera's own check.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tessera's plugin check
+        run: bash .gitea/scripts/check.sh

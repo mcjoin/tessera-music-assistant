@@ -1,0 +1,50 @@
+# A tag makes a release:
+#   v1.2.0-beta1, v1.2.0-beta.1   a pre-release here on Gitea, and nowhere else
+#   v1.2.0                        a release here on Gitea, and the source (main and the tag) pushed to GitHub as well
+# Any other tag that starts with v stops with an error, so a typing mistake never reaches GitHub.
+#
+# GitHub needs, in this repository's settings under Actions:
+#   variable GH_REPO         the repository there, as owner/name
+#   secret   GH_DEPLOY_KEY   the private half of a deploy key of that repository, with write access
+name: release
+on:
+  push:
+    tags: ['v*']
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      beta: ${{ steps.tag.outputs.beta }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag, the version and the changelog agree
+        id: tag
+        run: python3 .gitea/scripts/release.py notes "$GITHUB_REF_NAME" notes.md
+      - name: Tessera's plugin check
+        run: bash .gitea/scripts/check.sh
+      - name: Release on Gitea
+        env:
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .gitea/scripts/release.py publish "$GITHUB_REF_NAME" notes.md
+
+  github:
+    needs: release
+    if: needs.release.outputs.beta == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Source to GitHub
+        env:
+          GH_REPO: ${{ vars.GH_REPO }}
+          GH_DEPLOY_KEY: ${{ secrets.GH_DEPLOY_KEY }}
+        run: bash .gitea/scripts/push_github.sh "$GITHUB_REF_NAME"

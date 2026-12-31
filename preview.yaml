@@ -1,0 +1,88 @@
+# What tools/preview.py of the plugins repository shows (docs/PREVIEW.md). Example entities and made-up music only.
+tiles:
+  - tile: player
+    name: Living room
+    entity: media_player.living_room
+    options: { favorite: button.living_room_favorite_current_song, player_2: media_player.kitchen, player_3: media_player.office }
+    sizes: [full, 2x2, 2x1, 1x1]
+    # The tile's Library key, then the dots of its first row (made for a square glass).
+    then: [[0.22, 0.81], [0.86, 0.42]]
+  - tile: player
+    name: Speakers
+    entity: media_player.living_room
+    options: { favorite: button.living_room_favorite_current_song, player_2: media_player.kitchen, player_3: media_player.office }
+    sizes: [full]
+    then: [[0.79, 0.81]]
+  - tile: player
+    name: Kitchen
+    entity: media_player.kitchen
+    sizes: [1x2]
+  - tile: player
+    name: No player yet
+    sizes: [2x1]
+
+states:
+  media_player.living_room:
+    state: playing
+    attributes: &a
+      friendly_name: Living room
+      media_title: Evening Drive
+      media_artist: Nova Coast
+      media_duration: 245
+      media_position: 62
+      media_position_updated_at: "{now}"
+      volume_level: 0.35
+      is_volume_muted: false
+      shuffle: true
+      repeat: "off"
+      supported_features: 4127295
+      group_members: [media_player.living_room, media_player.office]
+      mass_player_type: player
+  media_player.kitchen:
+    state: idle
+    attributes: { friendly_name: Kitchen, volume_level: 0.2, is_volume_muted: false, shuffle: false, repeat: all, supported_features: 4127295, group_members: [], mass_player_type: player }
+  media_player.office:
+    state: playing
+    attributes: { friendly_name: Office, media_title: Evening Drive, media_artist: Nova Coast, volume_level: 0.5, is_volume_muted: false, shuffle: false, repeat: "off", supported_features: 4127295, group_members: [media_player.living_room, media_player.office], mass_player_type: player }
+  button.living_room_favorite_current_song:
+    state: unknown
+    attributes: { friendly_name: Living room Favorite current song }
+
+commands:
+  # Answers in the shape of Home Assistant 2026.12 (components/music_assistant/schemas.py). The bench gives one answer to
+  # every question, so a page of the library repeats these four.
+  "config_entries/get":
+    - { entry_id: 01JEXAMPLE0000000000000000, domain: music_assistant, title: Music Assistant, state: loaded }
+  "call_service:music_assistant.get_library":
+    items:
+      - { media_type: playlist, uri: "library://playlist/1", name: Sunday Morning, version: "", image: null, favorite: true, explicit: null }
+      - { media_type: playlist, uri: "library://playlist/2", name: Focus, version: "", image: null, favorite: true, explicit: null }
+      - { media_type: album, uri: "library://album/7", name: Night Roads, version: "", image: null, favorite: false, explicit: null, artists: [{ media_type: artist, uri: "library://artist/3", name: Nova Coast, version: "", image: null }] }
+      - { media_type: playlist, uri: "library://playlist/4", name: Dinner jazz, version: "", image: null, favorite: false, explicit: null }
+    limit: 4
+    offset: 0
+    order_by: sort_name
+    media_type: playlist
+  "call_service:music_assistant.get_queue":
+    media_player.living_room:
+      queue_id: up0011
+      active: true
+      name: Living room
+      items: 23
+      shuffle_enabled: true
+      repeat_mode: "off"
+      current_index: 0
+      elapsed_time: 62
+      current_item: null
+      next_item: null
+      queue_items:
+        - { queue_item_id: a, name: Nova Coast - Evening Drive, duration: 245, media_item: null, stream_title: null }
+        - { queue_item_id: b, name: Nova Coast - Harbour Lights, duration: 201, media_item: null, stream_title: null }
+        - { queue_item_id: c, name: The Paper Moons - Slow Train, duration: 188, media_item: null, stream_title: null }
+        - { queue_item_id: d, name: Ada Lund - Winter Garden, duration: 312, media_item: null, stream_title: null }
+
+cards:
+  - { card: player, entity: media_player.living_room }
+  - { card: library, entity: media_player.living_room }
+  - { card: queue, entity: media_player.living_room }
+  - { card: speakers, entity: media_player.living_room }
