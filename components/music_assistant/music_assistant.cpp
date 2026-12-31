@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 
 namespace esphome::music_assistant {
@@ -35,9 +36,12 @@ constexpr Kind KINDS[] = {{"playlist", 0xF0CB8, true}, {"album", 0xF0025, true},
                           {"audiobook", 0xF02CB, false}};
 constexpr int KIND_COUNT = sizeof(KINDS) / sizeof(KINDS[0]);
 
-constexpr const char *EXTRA[PLAYERS - 1] = {"player_2", "player_3", "player_4", "player_5"};
 constexpr uint32_t ANSWER_MS = 12000;   // how long an answer may take
 constexpr uint32_t SAID_MS = 4000;      // how long "Starting" stays
+constexpr uint32_t FOLLOW_MS = 5000;    // how often a player that is not the tile's own is asked for
+constexpr uint32_t TOUCHED_MS = 10000;   // Home Assistant writes its history every five seconds: a finger's change stays so long
+constexpr uint32_t ROSTER_MS = 600000;  // how long the list of players is good for
+constexpr size_t WHOLE = 48;            // a text of an answer as long as this may have been cut
 
 // A text that does not fit ends before the letter that would be cut in two.
 template <size_t N> static void copy(char (&to)[N], const char *from) {
@@ -58,34 +62,34 @@ int32_t Player::at(uint32_t epoch) const {
 }
 
 void Shelf::set(const tessera::TileContext &c) {
-  // The player a person switched to stays while it is still one of the tile's.
-  char was[ENTITY];
-  copy(was, active < count ? players[active].entity : "");
-  count = 0;
-  active = 0;
-  auto add = [this](const char *entity) -> int8_t {
-    if (!entity || !*entity) return -1;
-    for (int i = 0; i < count; ++i)
-      if (!strcmp(players[i].entity, entity)) return -1;
-    players[count] = Player();
-    copy(players[count].entity, entity);
-    return count++;
-  };
-  slot[0] = add(c.entity);
-  for (int i = 1; i < PLAYERS; ++i) slot[i] = add(c.options[EXTRA[i - 1]] | "");
-  for (int i = 0; i < count; ++i)
-    if (!strcmp(players[i].entity, was)) active = i;
+  // The player a person switched to stays while the tile keeps its own.
+  const char *own = c.entity ? c.entity : "";
+  if (!count || strcmp(players[0].entity, own)) {
+    count = 0;
+    set(own);
+  }
   copy(button, c.options["favorite"] | "");
   copy(order, c.options["order"] | "sort_name");
 }
 
 void Shelf::set(const char *entity) {
-  if (count == 1 && !strcmp(players[0].entity, entity)) return;
+  if (count && !strcmp(players[0].entity, entity)) return;
   count = *entity ? 1 : 0;
   active = 0;
-  slot[0] = count - 1;
   players[0] = Player();
   copy(players[0].entity, entity);
+}
+
+void Shelf::choose(const Player &p) {
+  if (count && !strcmp(players[0].entity, p.entity)) {
+    active = 0;
+    return;
+  }
+  if (!count) return;
+  players[1] = p;
+  count = 2;
+  active = 1;
+  polled = 0;
 }
 
 static Player::State state_of(const char *word) {
@@ -96,38 +100,130 @@ static Player::State state_of(const char *word) {
   return Player::IDLE;
 }
 
+static char repeat_of(const char *word) { return !strcmp(word, "all") ? 'a' : !strcmp(word, "one") ? '1' : 'o'; }
+
 void Shelf::read(JsonObjectConst data) {
-  for (int o = 0; o < PLAYERS; ++o) {
-    if (slot[o] < 0) continue;
-    JsonObjectConst e = o ? data["entities"][EXTRA[o - 1]].as<JsonObjectConst>() : data;
-    if (e["state"].isNull()) continue;
-    Player &p = players[slot[o]];
-    JsonObjectConst a = e["attributes"];
-    p.state = state_of(e["state"] | "");
-    copy(p.name, e["name"] | p.entity);
-    copy(p.title, a["media_title"] | "");
-    copy(p.artist, a["media_artist"] | "");
-    p.duration = static_cast<int32_t>(a["media_duration"] | 0.0f);
-    p.position = static_cast<int32_t>(a["media_position"] | 0.0f);
-    p.position_at = a["media_position_updated_at"] | 0u;
-    p.volume = a["volume_level"].isNull() ? -1 : static_cast<int>(lroundf((a["volume_level"] | 0.0f) * 100));
-    p.muted = a["is_volume_muted"] | false;
-    p.shuffle = a["shuffle"] | false;
-    const char *repeat = a["repeat"] | "off";
-    p.repeat = !strcmp(repeat, "all") ? 'a' : !strcmp(repeat, "one") ? '1' : 'o';
-    p.features = a["supported_features"] | 0u;
-    p.ours = !a["mass_player_type"].isNull();
-    p.group = 0;
-    for (JsonVariantConst member : a["group_members"].as<JsonArrayConst>()) {
-      // An id longer than a text may be comes cut: its start tells the players of one tile apart.
-      const std::string id = member | "";
-      for (int i = 0; i < count; ++i) {
-        const size_t whole = strlen(players[i].entity);
-        const bool same = whole <= 44 ? id == players[i].entity : id.size() >= 44 && !strncmp(id.c_str(), players[i].entity, 44);
-        if (same) p.group |= 1 << i;
-      }
-    }
+  if (!count || data["state"].isNull()) return;
+  Player &p = players[0];
+  JsonObjectConst a = data["attributes"];
+  p.state = state_of(data["state"] | "");
+  copy(p.name, data["name"] | p.entity);
+  copy(p.title, a["media_title"] | "");
+  copy(p.artist, a["media_artist"] | "");
+  p.duration = static_cast<int32_t>(a["media_duration"] | 0.0f);
+  p.position = static_cast<int32_t>(a["media_position"] | 0.0f);
+  p.position_at = a["media_position_updated_at"] | 0u;
+  p.volume = a["volume_level"].isNull() ? -1 : static_cast<int>(lroundf((a["volume_level"] | 0.0f) * 100));
+  p.muted = a["is_volume_muted"] | false;
+  p.shuffle = a["shuffle"] | false;
+  p.repeat = repeat_of(a["repeat"] | "off");
+  p.features = a["supported_features"] | 0u;
+  p.ours = !a["mass_player_type"].isNull();
+  copy(p.lead, a["group_members"][0] | "");
+}
+
+void Player::read(JsonObjectConst r) {
+  // Nothing: a player that Home Assistant's history leaves out. A finger's change is newer than the history for a while.
+  if (r["state"].isNull() || (touched && esphome::millis() - touched < TOUCHED_MS)) return;
+  touched = 0;
+  guess = false;
+  state = state_of(r["state"] | "");
+  if (!r["name"].isNull()) copy(name, r["name"] | "");
+  const char *track = r["title"] | "";
+  if (strcmp(title, track)) position = 0, position_at = 0;
+  copy(title, track);
+  copy(artist, r["artist"] | "");
+  duration = static_cast<int32_t>(r["duration"] | 0.0f);
+  volume = r["volume"].isNull() ? -1 : static_cast<int>(lroundf((r["volume"] | 0.0f) * 100));
+  muted = (r["muted"] | 0) != 0;
+  shuffle = (r["shuffle"] | 0) != 0;
+  repeat = repeat_of(r["repeat"] | "off");
+  features = r["features"] | 0u;
+  // A player that is away has no attributes of its own, so only one that is there can be somebody else's.
+  ours = state == GONE || !r["type"].isNull();
+  copy(lead, r["lead"] | "");
+}
+
+bool Player::with(const Player &other) const {
+  // An id longer than a text may be comes cut: its start tells the players of a home apart.
+  return lead[0] && strcmp(entity, other.entity) && (!strncmp(lead, other.lead, 44) || !strncmp(lead, other.entity, 44));
+}
+
+// ---- asking for players ----
+
+uint32_t MusicAssistant::ask_state(const char *entity) {
+  const time_t since = static_cast<time_t>(tessera::epoch()) - behind_;
+  if (since < 1000000) return 0;
+  struct tm t;
+  gmtime_r(&since, &t);
+  char when[32];
+  strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S+00:00", &t);
+  JsonDocument d;
+  d["ask"] = "history/history_during_period";
+  d["data"]["start_time"] = when;
+  d["data"]["entity_ids"].to<JsonArray>().add(entity);
+  d["data"]["significant_changes_only"] = false;
+  return tessera::send(this, d.as<JsonObjectConst>());
+}
+
+void MusicAssistant::heard(JsonObjectConst r) {
+  // Nothing at all: the moment asked for may not have come yet on Home Assistant's clock.
+  if (r["state"].isNull()) behind_ = 5;
+}
+
+uint32_t MusicAssistant::ask_entry() {
+  JsonDocument d;
+  d["ask"] = "config_entries/get";
+  d["data"]["domain"] = "music_assistant";
+  return tessera::send(this, d.as<JsonObjectConst>());
+}
+
+bool MusicAssistant::take_entry(JsonObjectConst m) {
+  // Of several servers the first one that runs.
+  const char *found = "";
+  for (JsonObjectConst e : m["result"].as<JsonArrayConst>()) {
+    const bool runs = !strcmp(e["state"] | "", "loaded");
+    if (runs || !*found) found = e["entry_id"] | "";
+    if (runs) break;
   }
+  copy(entry, found);
+  return entry[0];
+}
+
+void MusicAssistant::follow(Shelf *s) {
+  const uint32_t now = esphome::millis();
+  if (following_ && now - followed_at_ < ANSWER_MS) return;
+  following_ = 0;
+  if (s->active != 1 || s->count < 2 || (s->polled && now - s->polled < FOLLOW_MS)) return;
+  s->polled = std::max<uint32_t>(1, now);
+  followed_ = s;
+  followed_at_ = now;
+  follows_queue_ = false;
+  copy(followed_entity_, s->players[1].entity);
+  following_ = ask_state(followed_entity_);
+}
+
+void MusicAssistant::followed(JsonObjectConst m) {
+  following_ = 0;
+  Player &p = followed_->players[1];
+  if (!(m["ok"] | false) || followed_->count < 2 || strcmp(p.entity, followed_entity_)) return;
+  JsonObjectConst r = m["result"];
+  if (follows_queue_) {
+    if (r["elapsed"].isNull()) return;
+    p.position = static_cast<int32_t>(r["elapsed"] | 0.0f);
+    p.position_at = tessera::epoch();
+    return;
+  }
+  heard(r);
+  p.read(r);
+  if (p.state < Player::PAUSED || p.duration <= 0) return;
+  // The history has no place in the track; the queue has.
+  JsonDocument d;
+  d["ask"] = "call_service:music_assistant.get_queue";
+  d["data"]["entity_id"] = p.entity;
+  follows_queue_ = true;
+  followed_at_ = esphome::millis();
+  following_ = tessera::send(this, d.as<JsonObjectConst>());
 }
 
 Shelf *MusicAssistant::shelf(const tessera::CardContext &c) {
@@ -159,8 +255,13 @@ bool MusicAssistant::play(const Player &player, const Item &item, const char *ki
 }
 
 void MusicAssistant::open(const char *card, const Shelf &shelf, bool from) {
-  from_player = from;
-  tessera::open_card(plugin_id(), card, shelf.count ? shelf.players[0].entity : "", shelf.tile, text(card));
+  // Not from within the tap: Tessera takes the pager a card makes while a tile is called for the tile's own, and paints it
+  // when the look changes, with the card and its pager long gone. A shelf is never freed, so it is there a moment later.
+  const Shelf *of = &shelf;
+  this->defer([this, card, of, from]() {
+    from_player = from;
+    tessera::open_card(plugin_id(), card, of->count ? of->players[0].entity : "", of->tile, text(card));
+  });
 }
 
 // ---- parts ----
@@ -282,10 +383,11 @@ class Face {
     } else {
       title = p->name[0] ? p->name : p->entity;
       name.clear();
-      line = plugin_->text(p->state == Player::GONE  ? "unavailable"
-                           : !p->ours                ? "not_ma"
-                           : p->state == Player::OFF ? "off"
-                                                     : "idle");
+      if (!p->guess)
+        line = plugin_->text(p->state == Player::GONE  ? "unavailable"
+                             : !p->ours                ? "not_ma"
+                             : p->state == Player::OFF ? "off"
+                                                       : "idle");
     }
     if (p && media && !p->ours) line = plugin_->text("not_ma");
     if (title_) ui::set_text(title_, title);
@@ -345,7 +447,7 @@ class Face {
 
   void drag(const tessera::Drag &d) {
     using D = tessera::Drag;
-    const Player *p = shelf_->now();
+    Player *p = shelf_->now();
     if (!p || d.phase == D::LOST) {
       held_ = nullptr;
       return paint(tessera::epoch());
@@ -362,8 +464,8 @@ class Face {
     if (d.phase != D::UP) return;
     held_ = nullptr;
     if (volume) {
-      if (p->muted) tessera::wish(p->entity, tessera::Wish::MUTED, "0");
-      tessera::wish(p->entity, tessera::Wish::VOLUME, std::to_string(to));
+      if (p->muted) change(p, tessera::Wish::MUTED, "0");
+      change(p, tessera::Wish::VOLUME, std::to_string(to));
     } else {
       JsonDocument doc;
       doc["seek_position"] = to;
@@ -547,7 +649,7 @@ class Face {
   // track makes the place up to three pixels smaller than the last one's, so it is another picture.
   void cover(const Player *p, bool media) {
     if (!art_) return;
-    const bool own = media && shelf_->active == 0 && shelf_->slot[0] == 0;
+    const bool own = media && shelf_->active == 0;
     if (own) {
       uint32_t track = 2166136261u;
       for (const char *t : {p->title, p->artist})
@@ -596,21 +698,39 @@ class Face {
     }
   }
 
+  // A value a finger changes. The core shows it at once for the tile's own player; the other one is asked for only every
+  // few seconds, so it is changed here.
+  void change(Player *p, tessera::Wish what, const std::string &value) {
+    using W = tessera::Wish;
+    if (!tessera::wish(p->entity, what, value) || shelf_->active == 0) return;
+    p->touched = std::max<uint32_t>(1, esphome::millis());
+    if (what == W::PLAYING) {
+      p->position = p->at(tessera::epoch());
+      p->position_at = tessera::epoch();
+      p->state = value == "1" ? Player::PLAYING : Player::PAUSED;
+    }
+    if (what == W::MUTED) p->muted = value == "1";
+    if (what == W::SHUFFLE) p->shuffle = value == "1";
+    if (what == W::REPEAT) p->repeat = repeat_of(value.c_str());
+    if (what == W::VOLUME) p->volume = atoi(value.c_str());
+    paint(tessera::epoch());
+  }
+
   void press(Act a) {
     if (!able(a)) return;
-    const Player *p = shelf_->now();
+    Player *p = shelf_->now();
     switch (a) {
       case PREVIOUS: tessera::action("media_player.media_previous_track", p->entity); break;
       case NEXT: tessera::action("media_player.media_next_track", p->entity); break;
-      case PLAY: tessera::wish(p->entity, tessera::Wish::PLAYING, p->state == Player::PLAYING ? "0" : "1"); break;
-      case SHUFFLE: tessera::wish(p->entity, tessera::Wish::SHUFFLE, p->shuffle ? "0" : "1"); break;
+      case PLAY: change(p, tessera::Wish::PLAYING, p->state == Player::PLAYING ? "0" : "1"); break;
+      case SHUFFLE: change(p, tessera::Wish::SHUFFLE, p->shuffle ? "0" : "1"); break;
       case REPEAT:
-        tessera::wish(p->entity, tessera::Wish::REPEAT, p->repeat == 'o' ? "all" : p->repeat == 'a' ? "one" : "off");
+        change(p, tessera::Wish::REPEAT, p->repeat == 'o' ? "all" : p->repeat == 'a' ? "one" : "off");
         break;
       case QUIETER:
       case LOUDER:
-        if (p->muted) tessera::wish(p->entity, tessera::Wish::MUTED, "0");
-        else tessera::wish(p->entity, tessera::Wish::VOLUME, std::to_string(std::clamp(p->volume + (a == LOUDER ? 5 : -5), 0, 100)));
+        if (p->muted) change(p, tessera::Wish::MUTED, "0");
+        else change(p, tessera::Wish::VOLUME, std::to_string(std::clamp(p->volume + (a == LOUDER ? 5 : -5), 0, 100)));
         break;
       case HEART:
         if (tessera::action("button.press", shelf_->button)) loved_ = std::max<uint32_t>(1, esphome::millis());
@@ -648,7 +768,10 @@ class PlayerTile : public tessera::Tile {
     shelf_->read(data);
     face_.paint(tessera::epoch());
   }
-  void on_tick(uint32_t epoch) override { face_.paint(epoch); }
+  void on_tick(uint32_t epoch) override {
+    plugin_->follow(shelf_);
+    face_.paint(epoch);
+  }
   void on_theme() override { face_.theme(); }
   bool tap_repeats() override { return face_.repeats(tessera::tap_point()); }
   void on_tap() override {
@@ -680,7 +803,10 @@ class PlayerCard : public tessera::Card {
     shelf_->read(data);
     face_.paint(tessera::epoch());
   }
-  void on_tick(uint32_t epoch) override { face_.paint(epoch); }
+  void on_tick(uint32_t epoch) override {
+    plugin_->follow(shelf_);
+    face_.paint(epoch);
+  }
   void on_theme() override { face_.theme(); }
   bool tap_repeats() override { return face_.repeats(tessera::tap_point()); }
   void on_tap() override { face_.tap(tessera::tap_point()); }
@@ -897,18 +1023,7 @@ class LibraryCard : public ListCard, public Listener {
       plugin_->entry[0] = 0;
       return fail("no_answer");
     }
-    if (!plugin_->entry[0]) {
-      // Of several servers the first one that runs.
-      const char *found = "";
-      for (JsonObjectConst e : m["result"].as<JsonArrayConst>()) {
-        const bool runs = !strcmp(e["state"] | "", "loaded");
-        if (runs || !*found) found = e["entry_id"] | "";
-        if (runs) break;
-      }
-      copy(plugin_->entry, found);
-      if (!plugin_->entry[0]) return fail("no_integration");
-      return ask();
-    }
+    if (!plugin_->entry[0]) return plugin_->take_entry(m) ? ask() : fail("no_integration");
     JsonObjectConst r = m["result"];
     int got = 0;
     for (; got < wanted_ && have_ <= count_; ++got) {
@@ -939,11 +1054,10 @@ class LibraryCard : public ListCard, public Listener {
   }
 
   void ask() {
-    JsonDocument d;
     if (!plugin_->entry[0]) {
-      d["ask"] = "config_entries/get";
-      d["data"]["domain"] = "music_assistant";
+      asked_ = plugin_->ask_entry();
     } else {
+      JsonDocument d;
       wanted_ = std::min(ASK, count_ + 1 - have_);
       d["ask"] = "call_service:music_assistant.get_library";
       JsonObject data = d["data"].to<JsonObject>();
@@ -953,8 +1067,8 @@ class LibraryCard : public ListCard, public Listener {
       data["offset"] = page_ * count_ + have_;
       data["order_by"] = shelf_->order[0] ? shelf_->order : "sort_name";
       if (plugin_->favorites) data["favorite"] = true;
+      asked_ = tessera::send(plugin_, d.as<JsonObjectConst>());
     }
-    asked_ = tessera::send(plugin_, d.as<JsonObjectConst>());
     asked_at_ = esphome::millis();
     if (!asked_) fail("no_answer");
   }
@@ -1066,6 +1180,8 @@ class QueueCard : public ListCard, public Listener {
     if (playing()) load(0);
   }
   void on_tick(uint32_t) override {
+    plugin_->follow(shelf_);
+    if (shelf_->active && playing()) load(0);
     if (asked_ && esphome::millis() - asked_at_ > ANSWER_MS) {
       asked_ = 0;
       failed_ = true;
@@ -1109,7 +1225,7 @@ class QueueCard : public ListCard, public Listener {
   }
 
  private:
-  static constexpr int ASK = 10;   // items an answer holds (the manifest's `answers`)
+  static constexpr int ASK = 9;   // items an answer holds (the manifest's `answers`)
 
   // Whether another track plays than at the last call.
   bool playing() {
@@ -1148,78 +1264,303 @@ class QueueCard : public ListCard, public Listener {
   lv_obj_t *pager_{};
 };
 
-// The tile's players. A tap on one makes it the player the tile works on; its first key moves the music there, its second
-// lets it play along with the player of the tile, or no longer.
-class SpeakersCard : public ListCard {
+// Every player of Music Assistant, as its own app lists them. A tap on one makes it the player the tile works on; its first
+// key moves the music there, its second lets it play along with the player of the tile, or no longer. Home Assistant is
+// asked for the entities of the integration, and then player by player how it is: the tile's own comes first and by
+// itself, the others in the order of their ids, and what is on the glass is asked again while the card is open.
+class SpeakersCard : public ListCard, public Listener {
  public:
   using ListCard::ListCard;
+  ~SpeakersCard() override {
+    if (plugin_->listener == this) plugin_->listener = nullptr;
+  }
   void open(const tessera::CardContext &c) override {
     begin(c);
-    const int note = shelf_->count > 1 ? 0 : 3 * ui::line_height(Font::BODY_LARGE);
-    rows(c.parent, ui::px(4), c.height - ui::px(8), PLAYERS, ICON_MOVE, ICON_PLUS);
-    if (note) lv_obj_set_y(note_, row_[0].y + row_[0].h + ui::px(12));
+    plugin_->listener = this;
+    pager_ = foot(c.parent, c.height);
+    rows(c.parent, ui::px(4), c.height - ui::mm(7), MOST, ICON_MOVE, ICON_PLUS);
+    // The note goes under the first row, which is the tile's own player.
+    lv_obj_set_y(note_, row_[0].y + row_[0].h + ui::px(12));
+    list();
+    if (plugin_->roster_at && esphome::millis() - plugin_->roster_at < ROSTER_MS) states();
+    else find();
     paint();
   }
   void on_state(JsonObjectConst data) override {
     shelf_->read(data);
+    if (!players_.empty() && shelf_->count) players_[0] = shelf_->players[0];
+    paint();
+  }
+  void on_tick(uint32_t) override {
+    const uint32_t now = esphome::millis();
+    if (asked_ && now - asked_at_ > ANSWER_MS) {
+      asked_ = 0;
+      if (step_ != STATES) fail("no_answer");
+      else skip();
+    }
+    if (!asked_ && step_ == STATES) again();
     paint();
   }
   void on_theme() override { recolor(); }
+  bool tap_repeats() override { return ui::pager_step(pager_) != 0; }
+
   void on_tap() override {
+    if (const int step = ui::pager_step(pager_)) {
+      page_ = std::clamp(page_ + step, 0, pages() - 1);
+      return paint();
+    }
     const tessera::Point at = tessera::tap_point();
-    const Player *now = shelf_->now();
-    for (int i = 0; i < std::min(count_, shelf_->count); ++i) {
+    Player *now = shelf_->now();
+    for (int i = 0; i < count_ && page_ * count_ + i < size(); ++i) {
       if (!row_[i].hit(at)) continue;
-      const Player &p = shelf_->players[i];
-      const bool other = i != shelf_->active;
+      Player &p = players_[page_ * count_ + i];
+      const bool other = !now || strcmp(p.entity, now->entity);
       if (other && row_[i].keys[0].hit(at)) {
         if (!row_[i].keys[0].able) return;
         JsonDocument d;
         d["source_player"] = now->entity;
         d["auto_play"] = true;
-        if (tessera::action("music_assistant.transfer_queue", p.entity, d.as<JsonVariantConst>())) shelf_->active = i;
+        if (tessera::action("music_assistant.transfer_queue", p.entity, d.as<JsonVariantConst>())) shelf_->choose(p);
       } else if (other && row_[i].keys[1].hit(at)) {
-        if (!row_[i].keys[1].able) return;
-        if (now->group >> i & 1) {
-          tessera::action("media_player.unjoin", p.entity);
-        } else {
-          JsonDocument d;
-          d["group_members"].to<JsonArray>().add(p.entity);
-          tessera::action("media_player.join", now->entity, d.as<JsonVariantConst>());
-        }
+        if (row_[i].keys[1].able) group(*now, p);
       } else {
-        shelf_->active = i;
+        shelf_->choose(p);
       }
       return paint();
     }
+    if (failed_) {
+      find();
+      paint();
+    }
+  }
+
+  void on_answer(JsonObjectConst m) override {
+    if (!asked_ || (m["re"] | 0u) != asked_) return;
+    asked_ = 0;
+    const bool ok = m["ok"] | false;
+    if (step_ == STATES) {
+      if (ok) state(m["result"]);
+      else skip();
+      if (!asked_ && next_ < size()) ask();
+      return paint();
+    }
+    if (!ok) {
+      // The integration may have been set up anew: ask for its id again the next time.
+      plugin_->entry[0] = 0;
+      fail("no_answer");
+    } else if (step_ == ENTRY) {
+      if (!plugin_->take_entry(m)) fail("no_integration");
+      else search(ENTITIES, "config_entry", plugin_->entry);
+    } else {
+      found(m["result"]);
+    }
+    paint();
   }
 
  private:
+  enum Step : uint8_t { ENTRY, ENTITIES, DEVICES, STATES };
+
+  int size() const { return static_cast<int>(players_.size()); }
+  int pages() const { return std::max(1, (size() + count_ - 1) / count_); }
+
+  // ---- which players there are
+
+  void find() {
+    failed_ = false;
+    plugin_->roster.clear();
+    plugin_->roster_at = 0;
+    devices_.clear();
+    if (plugin_->entry[0]) return search(ENTITIES, "config_entry", plugin_->entry);
+    step_ = ENTRY;
+    sent(plugin_->ask_entry());
+  }
+  void search(Step step, const char *type, const char *id) {
+    step_ = step;
+    JsonDocument d;
+    d["ask"] = "search/related";
+    d["data"]["item_type"] = type;
+    d["data"]["item_id"] = id;
+    sent(tessera::send(plugin_, d.as<JsonObjectConst>()));
+  }
+  void sent(uint32_t id) {
+    asked_ = id;
+    asked_at_ = esphome::millis();
+    if (!asked_) fail("no_answer");
+  }
+  void fail(const char *why) {
+    asked_ = 0;
+    failed_ = true;
+    why_ = why;
+  }
+
+  void found(JsonObjectConst r) {
+    if (step_ == ENTITIES && cut(r)) {
+      // Too many entities for one answer, and any of them may be the one left out: ask device by device.
+      for (JsonVariantConst id : r["device"].as<JsonArrayConst>()) {
+        if (static_cast<int>(devices_.size()) >= MOST_PLAYERS) break;
+        devices_.push_back(Id());
+        copy(devices_.back().text, id | "");
+      }
+    } else {
+      for (JsonVariantConst id : r["entity"].as<JsonArrayConst>()) add(id | "");
+    }
+    if (!devices_.empty()) {
+      const Id device = devices_.back();
+      devices_.pop_back();
+      return search(DEVICES, "device", device.text);
+    }
+    auto &roster = plugin_->roster;
+    std::sort(roster.begin(), roster.end(), [](const Id &a, const Id &b) { return strcmp(a.text, b.text) < 0; });
+    plugin_->roster_at = std::max<uint32_t>(1, esphome::millis());
+    states();
+  }
+  // The app shortens every list of an answer that is too long to one of these lengths.
+  static bool cut(JsonObjectConst r) {
+    size_t most = 0;
+    for (JsonPairConst list : r) most = std::max(most, list.value().size());
+    for (size_t n : {192, 96, 48, 24, 16, 12, 8, 4, 2, 1})
+      if (most == n) return true;
+    return false;
+  }
+  void add(const char *entity) {
+    // A cut id names nothing.
+    if (strncmp(entity, "media_player.", 13) || strlen(entity) >= WHOLE) return;
+    auto &roster = plugin_->roster;
+    if (static_cast<int>(roster.size()) >= MOST_PLAYERS) return;
+    for (const Id &id : roster)
+      if (!strcmp(id.text, entity)) return;
+    roster.push_back(Id());
+    copy(roster.back().text, entity);
+  }
+
+  // ---- how they are
+
+  // The tile's own player, the one switched to, and those of the roster.
+  void list() {
+    players_.clear();
+    players_.reserve(plugin_->roster.size() + 2);
+    for (int i = 0; i < shelf_->count; ++i) players_.push_back(shelf_->players[i]);
+    for (const Id &id : plugin_->roster) {
+      bool there = false;
+      for (const Player &p : players_) there |= !strcmp(p.entity, id.text);
+      if (there) continue;
+      players_.push_back(Player());
+      Player &p = players_.back();
+      copy(p.entity, id.text);
+      // Until its name comes: the id's words, "media_player.living_room" as "Living room".
+      copy(p.name, id.text + 13);
+      for (char *s = p.name; *s; ++s)
+        if (*s == '_') *s = ' ';
+      if (p.name[0] >= 'a' && p.name[0] <= 'z') p.name[0] -= 'a' - 'A';
+      p.state = Player::IDLE;
+      p.ours = p.guess = true;
+      p.features = CAN_PREVIOUS | CAN_NEXT | CAN_GROUP;
+    }
+  }
+  void states() {
+    step_ = STATES;
+    list();
+    next_ = shelf_->count ? 1 : 0;
+    if (next_ < size()) ask();
+  }
+  void ask() {
+    asked_ = plugin_->ask_state(players_[next_].entity);
+    asked_at_ = esphome::millis();
+  }
+  // Once a second: the rest of the first round, then the rows on the glass in turn.
+  void again() {
+    if (next_ >= size()) {
+      const int first = std::max(shelf_->count ? 1 : 0, page_ * count_), last = std::min(size(), (page_ + 1) * count_);
+      if (first >= last) return;
+      if (turn_ < first || turn_ >= last) turn_ = first;
+      asked_ = plugin_->ask_state(players_[turn_].entity);
+      asked_at_ = esphome::millis();
+      return;
+    }
+    ask();
+  }
+  void state(JsonObjectConst r) {
+    const bool round = next_ < size();
+    const int i = round ? next_ : turn_;
+    if (i >= size()) return;
+    Player &p = players_[i];
+    plugin_->heard(r);
+    p.read(r);
+    if (!p.ours) {
+      // A player of another integration that hangs on the same device.
+      auto &roster = plugin_->roster;
+      roster.erase(std::remove_if(roster.begin(), roster.end(), [&p](const Id &id) { return !strcmp(id.text, p.entity); }), roster.end());
+      players_.erase(players_.begin() + i);
+      page_ = std::min(page_, pages() - 1);
+      return;
+    }
+    if (shelf_->count > 1 && !strcmp(shelf_->players[1].entity, p.entity)) {
+      // The place in the track is not in this answer.
+      const Player was = shelf_->players[1];
+      shelf_->players[1] = p;
+      if (!strcmp(was.title, p.title)) shelf_->players[1].position = was.position, shelf_->players[1].position_at = was.position_at;
+    }
+    skip();
+  }
+  void skip() { ++(next_ < size() ? next_ : turn_); }
+
+  void group(Player &now, Player &p) {
+    const uint32_t ms = std::max<uint32_t>(1, esphome::millis());
+    if (now.with(p)) {
+      if (!tessera::action("media_player.unjoin", p.entity)) return;
+      p.lead[0] = 0;
+    } else {
+      JsonDocument d;
+      d["group_members"].to<JsonArray>().add(p.entity);
+      if (!tessera::action("media_player.join", now.entity, d.as<JsonVariantConst>())) return;
+      if (!now.lead[0]) copy(now.lead, now.entity);
+      copy(p.lead, now.lead);
+    }
+    p.touched = ms;
+    if (shelf_->active) now.touched = ms;
+    for (Player &one : players_)
+      if (!strcmp(one.entity, now.entity)) one = now;
+  }
+
   void paint() {
     const Player *now = shelf_->now();
     for (int i = 0; i < count_; ++i) {
-      if (i >= shelf_->count) {
+      const int at = page_ * count_ + i;
+      if (at >= size()) {
         row_[i].there(false);
         continue;
       }
-      const Player &p = shelf_->players[i];
-      const bool active = i == shelf_->active, with = now->group >> i & 1;
-      std::string line = p.state == Player::GONE     ? plugin_->text("unavailable")
-                         : !p.ours                   ? plugin_->text("not_ma")
-                         : p.state == Player::OFF    ? plugin_->text("off")
-                         : p.state == Player::IDLE   ? plugin_->text("idle")
-                         : p.state == Player::PAUSED ? plugin_->text("paused")
-                         : p.title[0]                ? p.title
-                                                     : plugin_->text("playing");
+      const Player &p = players_[at];
+      const bool active = now && !strcmp(p.entity, now->entity), with = now && now->with(p);
+      const std::string line = p.guess                     ? ""
+                               : p.state == Player::GONE   ? plugin_->text("unavailable")
+                               : !p.ours                   ? plugin_->text("not_ma")
+                               : p.state == Player::OFF    ? plugin_->text("off")
+                               : p.state == Player::IDLE   ? plugin_->text("idle")
+                               : p.state == Player::PAUSED ? plugin_->text("paused")
+                               : p.title[0]                ? p.title
+                                                           : plugin_->text("playing");
       row_[i].show(active ? ICON_CHECK : ICON_SPEAKER, p.name[0] ? p.name : p.entity, line, active);
-      const bool there = p.state != Player::GONE && p.ours && now->ours;
+      const bool there = p.state != Player::GONE && p.ours && now && now->ours;
       row_[i].keys[0].set(false, there && now->state >= Player::PAUSED);
       row_[i].keys[1].glyph(with ? ICON_CHECK : ICON_PLUS);
       row_[i].keys[1].set(with, there && (now->features & CAN_GROUP) && (p.features & CAN_GROUP));
     }
-    ui::set_text(note_, shelf_->count > 1 ? "" : plugin_->text("one_speaker"));
-    ui::show(note_, shelf_->count <= 1);
+    const char *note = failed_ ? why_ : step_ != STATES ? "loading" : size() < 2 ? "one_speaker" : "";
+    const bool said = *note && size() < 2;
+    ui::set_text(note_, said ? plugin_->text(note) : "");
+    ui::show(note_, said);
+    ui::set_pages(pager_, page_, pages());
   }
+
+  Step step_ = ENTRY;
+  bool failed_ = false;
+  const char *why_ = "";
+  int page_ = 0, next_ = 0, turn_ = 0;
+  uint32_t asked_ = 0, asked_at_ = 0;
+  tessera::List<Player> players_;
+  tessera::List<Id> devices_;
+  lv_obj_t *pager_{};
 };
 
 void MusicAssistant::setup() {

@@ -4,7 +4,7 @@
 # Assistant: no address and no token of the Music Assistant server.
 # Not an official Music Assistant product.
 id: music_assistant
-version: 0.1.1
+version: 0.2.0
 api: "0.40"
 icon: playlist-music
 maintainer: mcjoin
@@ -22,6 +22,9 @@ permissions:
     - config_entries/get
     - call_service:music_assistant.get_library
     - call_service:music_assistant.get_queue
+    # Which players the integration has, and how each of them is: the list of speakers.
+    - search/related
+    - history/history_during_period
   home_assistant_actions:
     - media_player.media_play_pause
     - media_player.media_next_track
@@ -68,21 +71,36 @@ answers:
       n6: "[*].queue_items[6].name"
       n7: "[*].queue_items[7].name"
       n8: "[*].queue_items[8].name"
-      n9: "[*].queue_items[9].name"
+      elapsed: { path: "[*].elapsed_time", as: number }
+  # One player's state, under its entity; the first of the list is the one at the moment asked for.
+  - command: history/history_during_period
+    fields:
+      state: "[*][0].s"
+      name: "[*][0].a.friendly_name"
+      title: "[*][0].a.media_title"
+      artist: "[*][0].a.media_artist"
+      duration: { path: "[*][0].a.media_duration", as: number }
+      volume: { path: "[*][0].a.volume_level", as: number }
+      muted: { path: "[*][0].a.is_volume_muted", as: number }
+      shuffle: { path: "[*][0].a.shuffle", as: number }
+      repeat: "[*][0].a.repeat"
+      features: { path: "[*][0].a.supported_features", as: number }
+      type: "[*][0].a.mass_player_type"
+      lead: "[*][0].a.group_members[0]"
 
 tiles:
   - id: player
     name: tile_name
     icon: playlist-music
     sizes: { min: 1x1, max: 4x4, full: true }
-    # Up to about 40 parts, and the five players the plugin keeps for the tile.
+    # Up to about 40 parts, and the two players the plugin keeps for the tile.
     memory: 6000
     pictures: 1
     example: tile_example
     domains: [media_player]
     # Only Music Assistant's own players have it, so the picker lists no other speaker.
     has_attributes: [mass_player_type]
-    attributes: &player [media_title, media_artist, media_duration, media_position, media_position_updated_at, volume_level, is_volume_muted, shuffle, repeat, supported_features, group_members, mass_player_type]
+    attributes: [media_title, media_artist, media_duration, media_position, media_position_updated_at, volume_level, is_volume_muted, shuffle, repeat, supported_features, group_members, mass_player_type]
     preview: { title: "{media_title}", badge: "{name}" }
     options:
       - { id: favorite, kind: entity, domains: [button], matches: [favorite_now_playing], label: opt_favorite, hint: opt_favorite_hint }
@@ -96,12 +114,6 @@ tiles:
           - { value: last_played_desc, label: order_played }
           - { value: timestamp_added_desc, label: order_added }
           - { value: play_count_desc, label: order_count }
-      # `media_player` is the translation key Home Assistant's Music Assistant integration gives its players, so the list
-      # starts with those; the key under it shows every media player.
-      - { id: player_2, kind: entity, domains: [media_player], matches: [media_player], attributes: *player, group: group_players, label: opt_player_2, hint: opt_player_hint }
-      - { id: player_3, kind: entity, domains: [media_player], matches: [media_player], attributes: *player, group: group_players, label: opt_player_3 }
-      - { id: player_4, kind: entity, domains: [media_player], matches: [media_player], attributes: *player, group: group_players, label: opt_player_4 }
-      - { id: player_5, kind: entity, domains: [media_player], matches: [media_player], attributes: *player, group: group_players, label: opt_player_5 }
 
 cards:
   - { id: player, name: card_player, pictures: 1 }

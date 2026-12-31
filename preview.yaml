@@ -3,14 +3,14 @@ tiles:
   - tile: player
     name: Living room
     entity: media_player.living_room
-    options: { favorite: button.living_room_favorite_current_song, player_2: media_player.kitchen, player_3: media_player.office }
+    options: { favorite: button.living_room_favorite_current_song }
     sizes: [full, 2x2, 2x1, 1x1]
     # The tile's Library key, then the dots of its first row (made for a square glass).
     then: [[0.22, 0.81], [0.86, 0.42]]
   - tile: player
     name: Speakers
     entity: media_player.living_room
-    options: { favorite: button.living_room_favorite_current_song, player_2: media_player.kitchen, player_3: media_player.office }
+    options: { favorite: button.living_room_favorite_current_song }
     sizes: [full]
     then: [[0.79, 0.81]]
   - tile: player
@@ -53,6 +53,15 @@ commands:
   # every question, so a page of the library repeats these four.
   "config_entries/get":
     - { entry_id: 01JEXAMPLE0000000000000000, domain: music_assistant, title: Music Assistant, state: loaded }
+  # The entities of the integration, of every kind; the players among them are the list of speakers.
+  "search/related":
+    device: [a1, a2, a3, a4, a5, a6, a7]
+    entity: [media_player.living_room, media_player.kitchen, media_player.office, media_player.bathroom, media_player.bedroom,
+             media_player.garden, media_player.whole_house, button.living_room_favorite_current_song, button.kitchen_favorite_current_song]
+  # One answer for every player, so no name: the screen then makes it from the entity's id.
+  "history/history_during_period":
+    media_player.kitchen:
+      - { s: idle, a: { volume_level: 0.2, is_volume_muted: false, shuffle: false, repeat: "off", supported_features: 4127295, group_members: [], mass_player_type: player }, lu: 1 }
   "call_service:music_assistant.get_library":
     items:
       - { media_type: playlist, uri: "library://playlist/1", name: Sunday Morning, version: "", image: null, favorite: true, explicit: null }

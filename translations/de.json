@@ -27,7 +27,7 @@
     "play_next": "Als Nächstes spielen",
     "add_queue": "Zur Warteschlange",
     "start_radio": "Ähnliche Musik spielen",
-    "one_speaker": "Füge dieser Kachel im Editor weitere Player hinzu, um zu wechseln, zu gruppieren und die Musik zu verschieben."
+    "one_speaker": "Home Assistant kennt keine weiteren Player von Music Assistant."
   },
   "app": {
     "name": "Music Assistant",
@@ -45,12 +45,6 @@
     "order_name": "Name",
     "order_played": "Zuletzt gespielt",
     "order_added": "Zuletzt hinzugefügt",
-    "order_count": "Am häufigsten gespielt",
-    "group_players": "Weitere Player",
-    "opt_player_2": "Player 2",
-    "opt_player_3": "Player 3",
-    "opt_player_4": "Player 4",
-    "opt_player_5": "Player 5",
-    "opt_player_hint": "Weitere Music-Assistant-Player zum Wechseln, Gruppieren und Verschieben der Musik. Die Liste zeigt die Player von Music Assistant. „Alle Entitäten anzeigen“ darunter zeigt auch die übrigen von Home Assistant."
+    "order_count": "Am häufigsten gespielt"
   }
 }

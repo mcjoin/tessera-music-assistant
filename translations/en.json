@@ -27,7 +27,7 @@
     "play_next": "Play next",
     "add_queue": "Add to queue",
     "start_radio": "Play similar music",
-    "one_speaker": "Add more players to this tile in the editor to switch, group and move the music."
+    "one_speaker": "Home Assistant has no other Music Assistant player."
   },
   "app": {
     "name": "Music Assistant",
@@ -45,12 +45,6 @@
     "order_name": "Name",
     "order_played": "Last played",
     "order_added": "Last added",
-    "order_count": "Most played",
-    "group_players": "More players",
-    "opt_player_2": "Player 2",
-    "opt_player_3": "Player 3",
-    "opt_player_4": "Player 4",
-    "opt_player_5": "Player 5",
-    "opt_player_hint": "Other Music Assistant players to switch to, group with and move the music to. The list shows Music Assistant's players. Show all entities, under it, adds the others of Home Assistant."
+    "order_count": "Most played"
   }
 }
