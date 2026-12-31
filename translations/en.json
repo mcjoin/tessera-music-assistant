@@ -51,6 +51,6 @@
     "opt_player_3": "Player 3",
     "opt_player_4": "Player 4",
     "opt_player_5": "Player 5",
-    "opt_player_hint": "Other Music Assistant players to switch to, group with and move the music to. When a speaker is listed twice, choose Music Assistant's."
+    "opt_player_hint": "Other Music Assistant players to switch to, group with and move the music to. The list shows Music Assistant's players. Show all entities, under it, adds the others of Home Assistant."
   }
 }

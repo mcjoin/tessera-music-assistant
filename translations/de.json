@@ -51,6 +51,6 @@
     "opt_player_3": "Player 3",
     "opt_player_4": "Player 4",
     "opt_player_5": "Player 5",
-    "opt_player_hint": "Weitere Music-Assistant-Player zum Wechseln, Gruppieren und Verschieben der Musik. Steht ein Lautsprecher doppelt in der Liste, wähle den von Music Assistant."
+    "opt_player_hint": "Weitere Music-Assistant-Player zum Wechseln, Gruppieren und Verschieben der Musik. Die Liste zeigt die Player von Music Assistant. „Alle Entitäten anzeigen“ darunter zeigt auch die übrigen von Home Assistant."
   }
 }

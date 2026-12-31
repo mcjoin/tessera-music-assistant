@@ -15,8 +15,9 @@ you open it, so there is nothing to copy into the editor.
 4. In Layout, place the **Music Assistant player** tile from the library's Plugins group and choose its player. The list
    has Music Assistant's players only.
 5. Optional: under **Favorite button**, choose the button "Favorite current song" of the same player. The tile gets a heart.
-6. Optional: under **More players**, add up to four speakers to switch to, group with and move the music to. When a speaker
-   is listed twice, choose Music Assistant's.
+6. Optional: under **More players**, add up to four speakers to switch to, group with and move the music to. The list
+   shows Music Assistant's players; **Show all entities** under it adds every other media player of Home Assistant, and
+   **Show only what fits** goes back.
 
 ## What it does
 
