@@ -14,11 +14,13 @@ struct Player {
   char entity[ENTITY] = {}, name[TEXT] = {}, title[TEXT] = {}, artist[TEXT] = {};
   State state = GONE;
   bool ours = false;            // a player of Music Assistant (mass_player_type), not the speaker's own integration's
+  bool band = false;            // a group Music Assistant keeps as a player: its volume is the whole group's
   bool muted = false, shuffle = false;
   char repeat = 'o';            // 'o' off, 'a' all, '1' one
   bool guess = false;           // from the list of players, and Home Assistant has not said how it is yet
   char lead[TEXT] = {};         // the first of the players it plays together with: the same for all of them
   int volume = -1;              // percent, -1 for a player that says none
+  int balance = -1;             // its volume when the group's was first moved, -1 when there is none to keep
   int32_t duration = 0, position = 0;
   uint32_t position_at = 0, features = 0;
   uint32_t touched = 0;         // when a finger last changed it: Home Assistant's history is seconds behind that
@@ -42,6 +44,7 @@ struct Shelf : tessera::InPsram {
   int count = 0, active = 0;    // `active` 0: the tile's own, whose state the app sends; 1: the other, which is asked for
   Player players[2];
   uint32_t polled = 0;          // when the other one was last asked for
+  tessera::List<Id> mates;      // the players the tile's own plays together with, itself among them
   char button[ENTITY] = {};     // Music Assistant's "Favorite current song" of the tile's own player
   char order[24] = {};          // the order of the library
 
@@ -49,6 +52,8 @@ struct Shelf : tessera::InPsram {
   void set(const char *entity);   // no options: a card that no tile of this plugin opened
   void read(JsonObjectConst data);
   void choose(const Player &p);   // the tile works on this player from now on
+  bool mate(const char *entity) const;
+  bool grouped() const;           // whether the player the tile works on plays together with another
   Player *now() { return active < count ? &players[active] : nullptr; }
 };
 
@@ -79,7 +84,7 @@ class MusicAssistant : public Component, public tessera::Plugin {
   Shelf *shelf(const tessera::CardContext &c);
   // Play `item` of `kind` (Music Assistant's media type) on a player. False when it was not sent.
   bool play(const Player &player, const Item &item, const char *kind, How how);
-  void open(const char *card, const Shelf &shelf, bool from_player);
+  void open(const char *card, const Shelf &shelf, bool from_player, bool volumes = false);
   // Ask how a player is; 0 when it was not sent.
   uint32_t ask_state(const char *entity);
   void heard(JsonObjectConst answer);   // to that question, before it is read
@@ -94,6 +99,7 @@ class MusicAssistant : public Component, public tessera::Plugin {
   tessera::List<Id> roster;     // the entities of Music Assistant's players, once asked
   uint32_t roster_at = 0;       // when
   bool from_player = false;     // the open card was opened from the player's: Back goes there
+  bool volumes = false;         // the speakers' card shows how loud the group is
   // What the library remembers while the screen runs: the kind shown last and the favourites filter.
   int kind = 0;
   bool favorites = false;
@@ -105,6 +111,8 @@ class MusicAssistant : public Component, public tessera::Plugin {
  private:
   void followed(JsonObjectConst message);
 
+  // The card to open once the tap is over.
+  struct { const char *card = nullptr; const Shelf *shelf = nullptr; bool from = false, volumes = false; } opening_;
   // How many seconds ago the moment is that a player's state is asked for: the shorter, the sooner a change shows.
   int behind_ = 1;
   uint32_t following_ = 0, followed_at_ = 0;   // the question about the other player of `followed_` that is on its way

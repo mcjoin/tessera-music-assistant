@@ -19,6 +19,7 @@ constexpr uint32_t ICON_SHUFFLE = 0xF049F, ICON_REPEAT = 0xF0456, ICON_REPEAT_ON
 constexpr uint32_t ICON_QUIETER = 0xF075E, ICON_LOUDER = 0xF075D, ICON_MUTED = 0xF0581, ICON_CHECK = 0xF012C;
 constexpr uint32_t ICON_LIBRARY = 0xF0CB8, ICON_QUEUE = 0xF0279, ICON_SPEAKERS = 0xF0D38, ICON_SPEAKER = 0xF04C3;
 constexpr uint32_t ICON_MUSIC = 0xF075A, ICON_MORE = 0xF01D8, ICON_PLUS = 0xF0415, ICON_MOVE = 0xF0118;
+constexpr uint32_t ICON_VOLUME = 0xF057E;
 constexpr uint32_t ICON_PLAY_NEXT = 0xF0411, ICON_RADIO = 0xF0439;
 
 // What a player can do (Home Assistant's MediaPlayerEntityFeature).
@@ -78,6 +79,20 @@ void Shelf::set(const char *entity) {
   active = 0;
   players[0] = Player();
   copy(players[0].entity, entity);
+  mates.clear();
+}
+
+bool Shelf::mate(const char *entity) const {
+  for (const Id &id : mates)
+    if (!strncmp(id.text, entity, 44)) return true;
+  return false;
+}
+
+bool Shelf::grouped() const {
+  if (active >= count) return false;
+  const Player &p = players[active];
+  // Of another player only the first of its group is known, which may be itself.
+  return p.band || (active ? p.lead[0] != 0 : mates.size() > 1);
 }
 
 void Shelf::choose(const Player &p) {
@@ -119,7 +134,14 @@ void Shelf::read(JsonObjectConst data) {
   p.repeat = repeat_of(a["repeat"] | "off");
   p.features = a["supported_features"] | 0u;
   p.ours = !a["mass_player_type"].isNull();
+  p.band = !strcmp(a["mass_player_type"] | "", "group");
   copy(p.lead, a["group_members"][0] | "");
+  mates.clear();
+  for (JsonVariantConst id : a["group_members"].as<JsonArrayConst>()) {
+    if (static_cast<int>(mates.size()) >= MOST_PLAYERS) break;
+    mates.push_back(Id());
+    copy(mates.back().text, id | "");
+  }
 }
 
 void Player::read(JsonObjectConst r) {
@@ -141,6 +163,7 @@ void Player::read(JsonObjectConst r) {
   features = r["features"] | 0u;
   // A player that is away has no attributes of its own, so only one that is there can be somebody else's.
   ours = state == GONE || !r["type"].isNull();
+  band = !strcmp(r["type"] | "", "group");
   copy(lead, r["lead"] | "");
 }
 
@@ -254,14 +277,27 @@ bool MusicAssistant::play(const Player &player, const Item &item, const char *ki
   return tessera::action("music_assistant.play_media", player.entity, d.as<JsonVariantConst>());
 }
 
-void MusicAssistant::open(const char *card, const Shelf &shelf, bool from) {
+void MusicAssistant::open(const char *card, const Shelf &shelf, bool from, bool loud) {
   // Not from within the tap: Tessera takes the pager a card makes while a tile is called for the tile's own, and paints it
-  // when the look changes, with the card and its pager long gone. A shelf is never freed, so it is there a moment later.
-  const Shelf *of = &shelf;
-  this->defer([this, card, of, from]() {
-    from_player = from;
-    tessera::open_card(plugin_id(), card, of->count ? of->players[0].entity : "", of->tile, text(card));
-  });
+  // when the look changes, with the card and its pager long gone. LVGL calls back after the tap, on a screen and in the
+  // editor's preview, which has no loop of ESPHome. A shelf is never freed, so it is there then.
+  const bool waits = opening_.card;
+  opening_.card = card;
+  opening_.shelf = &shelf;
+  opening_.from = from;
+  opening_.volumes = loud;
+  if (waits) return;
+  lv_async_call(
+      [](void *plugin) {
+        auto *me = static_cast<MusicAssistant *>(plugin);
+        const auto o = me->opening_;
+        me->opening_.card = nullptr;
+        me->from_player = o.from;
+        me->volumes = o.volumes;
+        tessera::open_card(me->plugin_id(), o.card, o.shelf->count ? o.shelf->players[0].entity : "", o.shelf->tile,
+                           me->text(o.card));
+      },
+      this);
 }
 
 // ---- parts ----
@@ -441,6 +477,12 @@ class Face {
         press(static_cast<Act>(a));
         return true;
       }
+    // How loud it is, between the two keys: where players play together, each of them and all of them.
+    const Key &less = keys_[QUIETER], &more = keys_[LOUDER];
+    if (volume_ && shelf_->grouped() && at.x > less.x + less.w && at.x < more.x && at.y >= less.y && at.y < less.y + less.h) {
+      plugin_->open("speakers", *shelf_, card_, true);
+      return true;
+    }
     return false;
   }
   bool repeats(tessera::Point at) const { return keys_[QUIETER].hit(at) || keys_[LOUDER].hit(at); }
@@ -827,6 +869,7 @@ class PlayerCard : public tessera::Card {
 // A row of a list: an icon, a name, a line under it, and up to two keys at its right.
 struct Row {
   lv_obj_t *block = nullptr, *icon = nullptr, *name = nullptr, *line = nullptr;
+  lv_obj_t *level = nullptr, *pad = nullptr, *percent = nullptr;   // how loud (loud())
   Key keys[2];
   int x = 0, y = 0, w = 0, h = 0, keyed = 0;
 
@@ -872,21 +915,61 @@ struct Row {
     ui::show(block, true);
     for (int i = 0; i < keyed; ++i) ui::show(keys[i].block, !bare);
   }
+  // The row can show a volume too: a level a finger drags over the words' whole room, and the percents beside the name.
+  void loud(lv_obj_t *parent) {
+    const int bar = std::max(4, ui::px(6));
+    level = ui::level(parent, Hue::BLUE);
+    lv_obj_set_size(level, room_, bar);
+    lv_obj_set_pos(level, x + left_, y + h - bar - std::max(ui::px(5), (h - ui::line_height(Font::TITLE) - bar) / 3));
+    percent = ui::label(parent, Font::BODY, theme::MUTED);
+    percent_w_ = ui::text_width("100%", Font::BODY) + 2;
+    lv_obj_set_width(percent, percent_w_);
+    lv_obj_set_style_text_align(percent, LV_TEXT_ALIGN_RIGHT, 0);
+    pad = ui::block(parent, theme::TRACK);
+    lv_obj_set_style_bg_opa(pad, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(pad, room_, h);
+    lv_obj_set_pos(pad, x + left_, y);
+    ui::takes_drag(pad, tessera::Drags::ACROSS);
+    quiet();
+  }
+  void quiet() const {
+    for (lv_obj_t *o : {level, pad, percent})
+      if (o) ui::show(o, false);
+  }
+  int wide() const { return room_; }
+  // `volume` -1: not known.
+  void volume(uint32_t glyph, const char *title, int volume, bool able) {
+    show(glyph, title, "");
+    const int th = ui::line_height(Font::TITLE), top = std::max(ui::px(1), (h - th - ui::px(12)) / 2);
+    lv_obj_set_width(name, std::max(1, room_ - percent_w_ - ui::px(6)));
+    lv_obj_set_pos(name, left_, top);
+    lv_obj_set_pos(percent, x + left_ + room_ - percent_w_, y + top + (th - ui::line_height(Font::BODY)) / 2);
+    sound(volume);
+    ui::show(percent, true);
+    ui::show(pad, able);
+  }
+  void sound(int volume) const {
+    ui::set_level(level, std::max(0, volume) / 100.0f);
+    ui::show(level, volume >= 0);
+    ui::set_text(percent, volume >= 0 ? std::to_string(volume) + "%" : "");
+  }
   void there(bool on) const {
     ui::show(block, on);
     for (int i = 0; i < keyed; ++i) ui::show(keys[i].block, on);
+    if (!on) quiet();
   }
   void theme() const {
     ui::set_fill(block, Tone::NORMAL, theme::CARD);
     ui::set_color(icon, theme::MUTED);
     ui::set_color(name, theme::INK);
     ui::set_color(line, theme::MUTED);
+    if (percent) ui::set_color(percent, theme::MUTED);
     for (int i = 0; i < keyed; ++i) keys[i].paint();
   }
   bool hit(tessera::Point p) const { return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; }
 
  private:
-  int left_ = 0, room_ = 0;
+  int left_ = 0, room_ = 0, percent_w_ = 0;
 };
 
 // What the lists share: the shelf, a note in the middle while there is nothing to show, and Back to the player's card.
@@ -1268,6 +1351,7 @@ class QueueCard : public ListCard, public Listener {
 // key moves the music there, its second lets it play along with the player of the tile, or no longer. Home Assistant is
 // asked for the entities of the integration, and then player by player how it is: the tile's own comes first and by
 // itself, the others in the order of their ids, and what is on the glass is asked again while the card is open.
+// Where players play together, a key in the top bar turns the list into their volumes: the group's first, then each one's.
 class SpeakersCard : public ListCard, public Listener {
  public:
   using ListCard::ListCard;
@@ -1279,6 +1363,7 @@ class SpeakersCard : public ListCard, public Listener {
     plugin_->listener = this;
     pager_ = foot(c.parent, c.height);
     rows(c.parent, ui::px(4), c.height - ui::mm(7), MOST, ICON_MOVE, ICON_PLUS);
+    for (int i = 0; i < count_; ++i) row_[i].loud(c.parent);
     // The note goes under the first row, which is the tile's own player.
     lv_obj_set_y(note_, row_[0].y + row_[0].h + ui::px(12));
     list();
@@ -1288,7 +1373,11 @@ class SpeakersCard : public ListCard, public Listener {
   }
   void on_state(JsonObjectConst data) override {
     shelf_->read(data);
-    if (!players_.empty() && shelf_->count) players_[0] = shelf_->players[0];
+    if (!players_.empty() && shelf_->count) {
+      const Player was = players_[0];
+      players_[0] = shelf_->players[0];
+      keep(players_[0], was);
+    }
     paint();
   }
   void on_tick(uint32_t) override {
@@ -1302,7 +1391,29 @@ class SpeakersCard : public ListCard, public Listener {
     paint();
   }
   void on_theme() override { recolor(); }
-  bool tap_repeats() override { return ui::pager_step(pager_) != 0; }
+  bool tap_repeats() override { return plugin_->volumes || ui::pager_step(pager_) != 0; }
+  void on_bar_key(int) override {
+    plugin_->volumes = !plugin_->volumes;
+    page_ = turn_ = 0;
+    held_ = nullptr;
+    paint();
+  }
+
+  void on_drag(const tessera::Drag &d) override {
+    using D = tessera::Drag;
+    for (int i = 0; i < count_; ++i) {
+      if (row_[i].pad != d.part) continue;
+      const int slot = page_ * count_ + i;
+      held_ = nullptr;
+      if (d.phase == D::LOST || !plugin_->volumes || slot >= shown()) return paint();
+      const int wide = std::max(1, row_[i].wide()), to = std::clamp(d.at.x, 0, wide) * 100 / wide;
+      ui::detent(d, to, 0, 100);
+      if (d.phase == D::UP) return set(slots_[slot], to);
+      held_ = d.part;
+      row_[i].sound(to);
+      return;
+    }
+  }
 
   void on_tap() override {
     if (const int step = ui::pager_step(pager_)) {
@@ -1311,9 +1422,15 @@ class SpeakersCard : public ListCard, public Listener {
     }
     const tessera::Point at = tessera::tap_point();
     Player *now = shelf_->now();
-    for (int i = 0; i < count_ && page_ * count_ + i < size(); ++i) {
+    for (int i = 0; i < count_ && page_ * count_ + i < shown(); ++i) {
       if (!row_[i].hit(at)) continue;
-      Player &p = players_[page_ * count_ + i];
+      const int slot = slots_[page_ * count_ + i];
+      if (plugin_->volumes) {
+        for (int k = 0; k < 2; ++k)
+          if (row_[i].keys[k].able && row_[i].keys[k].hit(at)) return set(slot, std::clamp(loud(slot) + (k ? 5 : -5), 0, 100));
+        return;
+      }
+      Player &p = players_[slot];
       const bool other = !now || strcmp(p.entity, now->entity);
       if (other && row_[i].keys[0].hit(at)) {
         if (!row_[i].keys[0].able) return;
@@ -1361,7 +1478,107 @@ class SpeakersCard : public ListCard, public Listener {
   enum Step : uint8_t { ENTRY, ENTITIES, DEVICES, STATES };
 
   int size() const { return static_cast<int>(players_.size()); }
-  int pages() const { return std::max(1, (size() + count_ - 1) / count_); }
+  int shown() const { return static_cast<int>(slots_.size()); }
+  int pages() const { return std::max(1, (shown() + count_ - 1) / count_); }
+
+  // ---- what the rows show: players by their place in players_, or the whole group
+
+  static constexpr int ALL = -1;
+
+  bool member(const Player &p) const {
+    const Player *now = shelf_->now();
+    if (!now || !strcmp(p.entity, now->entity)) return now;
+    // The tile's own player names its group; how the others are comes later.
+    return now->with(p) || ((p.guess || now->band) && shelf_->active == 0 && shelf_->mate(p.entity));
+  }
+  void slots() {
+    slots_.clear();
+    slots_.reserve(size() + 1);
+    const Player *now = shelf_->now();
+    const bool loud = plugin_->volumes;
+    for (int i = 0; i < size(); ++i) {
+      // A group that is a player itself is the first row, not one of its own players.
+      if (loud && (!member(players_[i]) || (now && now->band && !strcmp(players_[i].entity, now->entity)))) continue;
+      slots_.push_back(i);
+    }
+    if (loud && now && (now->band || slots_.size() > 1)) slots_.insert(slots_.begin(), ALL);
+    page_ = std::min(page_, pages() - 1);
+  }
+
+  // ---- how loud they are
+
+  bool has_volume(const Player &p) const { return p.state != Player::GONE && p.volume >= 0 && (p.guess || p.features & CAN_VOLUME); }
+  // As Music Assistant counts it: a group is as loud as the loudest in it.
+  int loud(int slot) const {
+    if (slot != ALL) return has_volume(players_[slot]) ? players_[slot].volume : -1;
+    const Player *now = shelf_->now();
+    if (now && now->band) return now->volume;
+    int most = -1;
+    for (const Player &p : players_)
+      if (member(p) && has_volume(p)) most = std::max(most, p.volume);
+    return most;
+  }
+  // Whether the group can be moved: only once it is known how loud each of them is, or one would stay behind.
+  bool known() const {
+    if (next_ >= size()) return true;
+    for (const Player &p : players_)
+      if (member(p) && p.guess) return false;
+    return shelf_->active == 0;
+  }
+  // The balance of a group holds until one of it is set by itself, here or elsewhere. A speaker may round by one.
+  static void keep(Player &p, const Player &was) {
+    p.balance = was.balance >= 0 && std::abs(p.volume - was.volume) <= 1 ? was.balance : -1;
+  }
+  void tell(Player &p, int to, bool send) {
+    if (send && !tessera::wish(p.entity, tessera::Wish::VOLUME, std::to_string(to))) return;
+    p.volume = to;
+    p.touched = std::max<uint32_t>(1, esphome::millis());
+    for (int i = 0; i < shelf_->count; ++i) {
+      if (strcmp(shelf_->players[i].entity, p.entity)) continue;
+      shelf_->players[i].volume = to;
+      if (i) shelf_->players[i].touched = p.touched;
+    }
+  }
+  void set(int slot, int to) {
+    if (slot != ALL) {
+      Player &p = players_[slot];
+      if (p.muted && tessera::wish(p.entity, tessera::Wish::MUTED, "0")) p.muted = false;
+      tell(p, to, true);
+      p.balance = -1;
+      return paint();
+    }
+    const Player *now = shelf_->now();
+    if (!now) return;
+    const bool band = now->band;
+    const std::string self = now->entity;
+    // All by the same share of the way to silence or to full, from where they stood when the group was first moved, as
+    // Music Assistant does it: how they sound beside each other comes back after a turn to 0. It does that by itself for a
+    // group it keeps as a player; of players put together by hand Home Assistant only sets one at a time.
+    bool fresh = false;
+    for (const Player &p : players_) fresh |= in(p, self) && p.balance < 0;
+    int base = 0;
+    for (Player &p : players_) {
+      if (!in(p, self)) continue;
+      if (fresh) p.balance = p.volume;
+      base = std::max(base, p.balance);
+    }
+    if (band)
+      for (Player &p : players_)
+        if (self == p.entity) tell(p, to, true);
+    for (Player &p : players_) {
+      if (!in(p, self)) continue;
+      const float from = p.balance;
+      const int one = to >= base ? base >= 100 ? p.balance : lroundf(from + (100 - from) * (to - base) / (100 - base))
+                                 : lroundf(from * to / base);
+      if (one != p.volume) tell(p, std::clamp(one, 0, 100), !band);
+    }
+    paint();
+  }
+  // Whether the group's volume moves this player.
+  bool in(const Player &p, const std::string &self) const {
+    const Player *now = shelf_->now();
+    return member(p) && has_volume(p) && !(now && now->band && self == p.entity);
+  }
 
   // ---- which players there are
 
@@ -1394,7 +1611,7 @@ class SpeakersCard : public ListCard, public Listener {
   }
 
   void found(JsonObjectConst r) {
-    if (step_ == ENTITIES && cut(r)) {
+    if (step_ == ENTITIES && cut(r) && r["device"].size()) {
       // Too many entities for one answer, and any of them may be the one left out: ask device by device.
       for (JsonVariantConst id : r["device"].as<JsonArrayConst>()) {
         if (static_cast<int>(devices_.size()) >= MOST_PLAYERS) break;
@@ -1440,7 +1657,10 @@ class SpeakersCard : public ListCard, public Listener {
     players_.clear();
     players_.reserve(plugin_->roster.size() + 2);
     for (int i = 0; i < shelf_->count; ++i) players_.push_back(shelf_->players[i]);
-    for (const Id &id : plugin_->roster) {
+    // Those it plays together with come first.
+    for (size_t n = 0; n < 2 * plugin_->roster.size(); ++n) {
+      const Id &id = plugin_->roster[n % plugin_->roster.size()];
+      if (shelf_->mate(id.text) != (n < plugin_->roster.size())) continue;
       bool there = false;
       for (const Player &p : players_) there |= !strcmp(p.entity, id.text);
       if (there) continue;
@@ -1463,35 +1683,38 @@ class SpeakersCard : public ListCard, public Listener {
     next_ = shelf_->count ? 1 : 0;
     if (next_ < size()) ask();
   }
-  void ask() {
-    asked_ = plugin_->ask_state(players_[next_].entity);
+  void ask() { about(next_); }
+  void about(int player) {
+    about_ = player;
+    asked_ = plugin_->ask_state(players_[player].entity);
     asked_at_ = esphome::millis();
   }
   // Once a second: the rest of the first round, then the rows on the glass in turn.
   void again() {
-    if (next_ >= size()) {
-      const int first = std::max(shelf_->count ? 1 : 0, page_ * count_), last = std::min(size(), (page_ + 1) * count_);
-      if (first >= last) return;
+    if (next_ < size()) return ask();
+    const int first = page_ * count_, last = std::min(shown(), first + count_);
+    for (int tries = first; tries < last; ++tries) {
       if (turn_ < first || turn_ >= last) turn_ = first;
-      asked_ = plugin_->ask_state(players_[turn_].entity);
-      asked_at_ = esphome::millis();
-      return;
+      const int player = slots_[turn_++];
+      // The tile's own comes by itself.
+      if (player != ALL && !(player == 0 && shelf_->count)) return about(player);
     }
-    ask();
   }
   void state(JsonObjectConst r) {
-    const bool round = next_ < size();
-    const int i = round ? next_ : turn_;
+    const int i = about_;
     if (i >= size()) return;
     Player &p = players_[i];
     plugin_->heard(r);
+    const Player before = p;
     p.read(r);
+    keep(p, before);
     if (!p.ours) {
       // A player of another integration that hangs on the same device.
       auto &roster = plugin_->roster;
       roster.erase(std::remove_if(roster.begin(), roster.end(), [&p](const Id &id) { return !strcmp(id.text, p.entity); }), roster.end());
       players_.erase(players_.begin() + i);
-      page_ = std::min(page_, pages() - 1);
+      if (i < next_) --next_;
+      slots();
       return;
     }
     if (shelf_->count > 1 && !strcmp(shelf_->players[1].entity, p.entity)) {
@@ -1502,13 +1725,17 @@ class SpeakersCard : public ListCard, public Listener {
     }
     skip();
   }
-  void skip() { ++(next_ < size() ? next_ : turn_); }
+  void skip() {
+    if (about_ == next_) ++next_;
+  }
 
   void group(Player &now, Player &p) {
     const uint32_t ms = std::max<uint32_t>(1, esphome::millis());
     if (now.with(p)) {
       if (!tessera::action("media_player.unjoin", p.entity)) return;
       p.lead[0] = 0;
+      auto &mates = shelf_->mates;
+      mates.erase(std::remove_if(mates.begin(), mates.end(), [&p](const Id &id) { return !strncmp(id.text, p.entity, 44); }), mates.end());
     } else {
       JsonDocument d;
       d["group_members"].to<JsonArray>().add(p.entity);
@@ -1523,14 +1750,31 @@ class SpeakersCard : public ListCard, public Listener {
   }
 
   void paint() {
+    slots();
     const Player *now = shelf_->now();
+    const bool loud_ones = plugin_->volumes;
+    // The key is there while there is a group to set, and lit while the card shows it.
+    tessera::set_bar_key(0, loud_ones || shelf_->grouped() ? ICON_VOLUME : 0, loud_ones ? Tone::ACCENT : Tone::NORMAL);
     for (int i = 0; i < count_; ++i) {
       const int at = page_ * count_ + i;
-      if (at >= size()) {
+      if (at >= shown()) {
         row_[i].there(false);
         continue;
       }
-      const Player &p = players_[at];
+      if (loud_ones) {
+        if (held_ && held_ == row_[i].pad) continue;
+        const int slot = slots_[at], volume = loud(slot);
+        const bool can = volume >= 0 && (slot != ALL || known());
+        const Player *p = slot == ALL ? nullptr : &players_[slot];
+        row_[i].volume(!p ? ICON_SPEAKERS : p->muted ? ICON_MUTED : ICON_SPEAKER,
+                       !p ? plugin_->text("whole_group") : p->name[0] ? p->name : p->entity, volume, can);
+        row_[i].keys[0].glyph(ICON_QUIETER);
+        row_[i].keys[1].glyph(ICON_LOUDER);
+        for (Key &key : row_[i].keys) key.set(false, can);
+        continue;
+      }
+      row_[i].quiet();
+      const Player &p = players_[slots_[at]];
       const bool active = now && !strcmp(p.entity, now->entity), with = now && now->with(p);
       const std::string line = p.guess                     ? ""
                                : p.state == Player::GONE   ? plugin_->text("unavailable")
@@ -1542,12 +1786,13 @@ class SpeakersCard : public ListCard, public Listener {
                                                            : plugin_->text("playing");
       row_[i].show(active ? ICON_CHECK : ICON_SPEAKER, p.name[0] ? p.name : p.entity, line, active);
       const bool there = p.state != Player::GONE && p.ours && now && now->ours;
+      row_[i].keys[0].glyph(ICON_MOVE);
       row_[i].keys[0].set(false, there && now->state >= Player::PAUSED);
       row_[i].keys[1].glyph(with ? ICON_CHECK : ICON_PLUS);
       row_[i].keys[1].set(with, there && (now->features & CAN_GROUP) && (p.features & CAN_GROUP));
     }
     const char *note = failed_ ? why_ : step_ != STATES ? "loading" : size() < 2 ? "one_speaker" : "";
-    const bool said = *note && size() < 2;
+    const bool said = *note && size() < 2 && !loud_ones;
     ui::set_text(note_, said ? plugin_->text(note) : "");
     ui::show(note_, said);
     ui::set_pages(pager_, page_, pages());
@@ -1556,7 +1801,9 @@ class SpeakersCard : public ListCard, public Listener {
   Step step_ = ENTRY;
   bool failed_ = false;
   const char *why_ = "";
-  int page_ = 0, next_ = 0, turn_ = 0;
+  int page_ = 0, next_ = 0, turn_ = 0, about_ = 0;   // the page, the next of the first round, of the turns after it, asked for
+  lv_obj_t *held_{};              // the volume a finger holds
+  tessera::List<int> slots_;      // what the rows show, page after page
   uint32_t asked_ = 0, asked_at_ = 0;
   tessera::List<Player> players_;
   tessera::List<Id> devices_;

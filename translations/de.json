@@ -27,7 +27,8 @@
     "play_next": "Als Nächstes spielen",
     "add_queue": "Zur Warteschlange",
     "start_radio": "Ähnliche Musik spielen",
-    "one_speaker": "Home Assistant kennt keine weiteren Player von Music Assistant."
+    "one_speaker": "Home Assistant kennt keine weiteren Player von Music Assistant.",
+    "whole_group": "Gruppe"
   },
   "app": {
     "name": "Music Assistant",

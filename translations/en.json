@@ -27,7 +27,8 @@
     "play_next": "Play next",
     "add_queue": "Add to queue",
     "start_radio": "Play similar music",
-    "one_speaker": "Home Assistant has no other Music Assistant player."
+    "one_speaker": "Home Assistant has no other Music Assistant player.",
+    "whole_group": "Group"
   },
   "app": {
     "name": "Music Assistant",

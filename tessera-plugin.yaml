@@ -4,7 +4,7 @@
 # Assistant: no address and no token of the Music Assistant server.
 # Not an official Music Assistant product.
 id: music_assistant
-version: 0.2.0
+version: 0.3.0
 api: "0.40"
 icon: playlist-music
 maintainer: mcjoin
