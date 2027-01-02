@@ -4,7 +4,7 @@
 # Assistant: no address and no token of the Music Assistant server.
 # Not an official Music Assistant product.
 id: music_assistant
-version: 0.3.0
+version: 0.3.1
 api: "0.40"
 icon: playlist-music
 maintainer: mcjoin
@@ -72,7 +72,8 @@ answers:
       n7: "[*].queue_items[7].name"
       n8: "[*].queue_items[8].name"
       elapsed: { path: "[*].elapsed_time", as: number }
-  # One player's state, under its entity; the first of the list is the one at the moment asked for.
+  # One player's state, under its entity; the first of the list is the one at the moment asked for. Home Assistant's
+  # recorder leaves `supported_features` out of it, always.
   - command: history/history_during_period
     fields:
       state: "[*][0].s"
@@ -84,9 +85,9 @@ answers:
       muted: { path: "[*][0].a.is_volume_muted", as: number }
       shuffle: { path: "[*][0].a.shuffle", as: number }
       repeat: "[*][0].a.repeat"
-      features: { path: "[*][0].a.supported_features", as: number }
       type: "[*][0].a.mass_player_type"
       lead: "[*][0].a.group_members[0]"
+      second: "[*][0].a.group_members[1]"
 
 tiles:
   - id: player

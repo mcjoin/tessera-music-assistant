@@ -19,6 +19,9 @@ struct Player {
   char repeat = 'o';            // 'o' off, 'a' all, '1' one
   bool guess = false;           // from the list of players, and Home Assistant has not said how it is yet
   char lead[TEXT] = {};         // the first of the players it plays together with: the same for all of them
+  bool several = false;         // that group has a second player: one that plays alone may name itself as its group
+  bool joined = false;          // what a finger last asked: to play along with the tile's player, or no longer,
+  uint32_t joined_at = 0;       // and when; 0: nothing, or Home Assistant says the same by now
   int volume = -1;              // percent, -1 for a player that says none
   int balance = -1;             // its volume when the group's was first moved, -1 when there is none to keep
   int32_t duration = 0, position = 0;
@@ -54,6 +57,7 @@ struct Shelf : tessera::InPsram {
   void choose(const Player &p);   // the tile works on this player from now on
   bool mate(const char *entity) const;
   bool grouped() const;           // whether the player the tile works on plays together with another
+  bool beside() const;            // whether that is the tile's own player, or one that plays together with it
   Player *now() { return active < count ? &players[active] : nullptr; }
 };
 

@@ -12,7 +12,14 @@ tiles:
     entity: media_player.living_room
     options: { favorite: button.living_room_favorite_current_song }
     sizes: [full]
-    then: [[0.79, 0.81]]
+    # The tile's Speakers key, then out of the group and another one into it (made for a square glass).
+    then: [[0.79, 0.81], [0.86, 0.45], [0.86, 0.61]]
+  # The level on the player's card, where players play together: the volumes of all of them.
+  - tile: player
+    name: Group volume
+    entity: media_player.living_room
+    sizes: [2x2]
+    then: [[0.45, 0.8]]
   - tile: player
     name: Kitchen
     entity: media_player.kitchen
@@ -61,7 +68,8 @@ commands:
   # One answer for every player, so no name: the screen then makes it from the entity's id.
   "history/history_during_period":
     media_player.kitchen:
-      - { s: idle, a: { volume_level: 0.2, is_volume_muted: false, shuffle: false, repeat: "off", supported_features: 4127295, group_members: [], mass_player_type: player }, lu: 1 }
+      # As the recorder keeps it: without supported_features.
+      - { s: idle, a: { volume_level: 0.2, is_volume_muted: false, shuffle: false, repeat: "off", group_members: [], mass_player_type: player }, lu: 1 }
   "call_service:music_assistant.get_library":
     items:
       - { media_type: playlist, uri: "library://playlist/1", name: Sunday Morning, version: "", image: null, favorite: true, explicit: null }

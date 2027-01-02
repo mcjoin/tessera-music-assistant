@@ -27,7 +27,8 @@ you open it, so there is nothing to copy into the editor.
 - **Speakers**: every player of Music Assistant, with nothing to set up. A tap switches the tile to a player, the first
   key moves the music there, the second one groups it.
 - **Volume of a group**: where speakers play together, the volume key in the top bar of **Speakers** shows the whole
-  group first and then each speaker. Drag a level or press its keys. A tap on the level of the tile goes there too. The
+  group first and then each speaker. Drag a level or press its keys. A tap on the level of the tile or of the player's
+  card goes there too; a player that plays alone is set on its card directly. The
   group moves every speaker by the same share, so how loud they are beside each other stays as you set it.
 
 ## Good to know
@@ -45,7 +46,8 @@ you open it, so there is nothing to copy into the editor.
 - The editor shows the tile as it is on the screen when Tessera has this plugin built for it: for plugins of its
   community list, and for a folder with a `.preview`. Added with a link, the editor shows a plain card in its place. The
   screen itself is the same either way.
-- The cover is shown for the tile's own player. Tessera gives a plugin no cover of another one.
+- The cover is shown for the tile's own player and for a speaker that plays together with it. Tessera gives a plugin no
+  cover of another one.
 - The queue is to read. Home Assistant 2026.12 has no action that jumps to an item.
 - With more than one Music Assistant server in Home Assistant, the library is the first one's that runs.
 - The plugin asks Home Assistant for its list of Music Assistant integrations, because the library action wants the
